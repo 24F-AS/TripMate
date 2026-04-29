@@ -1,12 +1,16 @@
 const express = require('express');
+const {
+  sendMessage,
+  getConversation,
+  getMessagesByUserId,
+  markMessagesAsRead,
+} = require('../controllers/messageController');
+
 const router = express.Router();
 
-const { sendMessage, getMessages } = require('../controllers/messageController');
-
-// POST /api/messages → send message
 router.post('/', sendMessage);
-
-// GET /api/messages/user/:userId → get messages for a user
-router.get('/user/:userId', getMessages);
+router.get('/conversation/:userId1/:userId2', getConversation);
+router.put('/read/:senderId/:receiverId', markMessagesAsRead);
+router.get('/:userId', getMessagesByUserId);
 
 module.exports = router;

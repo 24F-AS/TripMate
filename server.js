@@ -1,32 +1,42 @@
 require('dotenv').config();
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
 const express = require('express');
 const cors = require('cors');
 const morgan = require('morgan');
+const { Server } = require('socket.io');
 const connectDB = require('./config/db');
 
-// Routes
-const userRoutes       = require('./routes/userRoutes');
-const tripRoutes       = require('./routes/tripRoutes');
+const userRoutes = require('./routes/userRoutes');
+const tripRoutes = require('./routes/tripRoutes');
 const singleTripRoutes = require('./routes/singleTripRoutes');
-const exploreRoutes    = require('./routes/exploreRoutes');
+const exploreRoutes = require('./routes/exploreRoutes');
 const connectionRoutes = require('./routes/connectionRoutes');
-const messageRoutes    = require('./routes/messageRoutes');
+const messageRoutes = require('./routes/messageRoutes');
 
 const app = express();
+const httpServer = http.createServer(app);
+const io = new Server(httpServer, {
+  cors: { origin: '*' },
+});
+app.set('io', io);
 
-// Middleware
+const uploadsDir = path.join(process.cwd(), 'uploads');
+const avatarDir = path.join(uploadsDir, 'avatars');
+
+if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir);
+if (!fs.existsSync(avatarDir)) fs.mkdirSync(avatarDir, { recursive: true });
+
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
+app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')));
 
-if (process.env.NODE_ENV !== 'production') {
-  app.use(morgan('dev'));
-}
+if (process.env.NODE_ENV !== 'production') app.use(morgan('dev'));
 
-// Connect DB
 connectDB();
 
-// Routes
 app.use('/api/users', userRoutes);
 app.use('/api/trips', tripRoutes);
 app.use('/api/trip', singleTripRoutes);
@@ -34,42 +44,66 @@ app.use('/api/explore', exploreRoutes);
 app.use('/api/connections', connectionRoutes);
 app.use('/api/messages', messageRoutes);
 
-// Health check
-app.get('/', (req, res) => {
-  res.json({
-    success: true,
-    message: '🌍 TripMate API is running',
-  });
-});
+app.get('/', (req, res) =>
+  res.json({ success: true, message: '🌍 TripMate API is running', data: null })
+);
 
-// 404
-app.use((req, res) => {
-  res.status(404).json({ success: false, message: `Route ${req.originalUrl} not found` });
-});
+app.use((req, res) =>
+  res.status(404).json({
+    success: false,
+    message: `Route ${req.originalUrl} not found`,
+    data: null,
+  })
+);
 
-// Error handler
 app.use((err, req, res, next) => {
-  const statusCode = err.statusCode || 500;
-
   if (err.name === 'ValidationError') {
-    const messages = Object.values(err.errors).map(e => e.message);
-    return res.status(400).json({ success: false, message: messages.join(', ') });
+    return res.status(400).json({
+      success: false,
+      message: Object.values(err.errors)
+        .map((e) => e.message)
+        .join(', '),
+      data: null,
+    });
   }
 
   if (err.name === 'CastError') {
-    return res.status(400).json({ success: false, message: 'Invalid ID format' });
+    return res.status(400).json({
+      success: false,
+      message: 'Invalid ID format',
+      data: null,
+    });
   }
 
-  res.status(statusCode).json({
+  res.status(err.statusCode || 500).json({
     success: false,
-    message: err.message || 'Internal Server Error'
+    message: err.message || 'Internal Server Error',
+    data: null,
+  });
+});
+
+io.on('connection', (socket) => {
+  console.log(`Socket connected: ${socket.id}`);
+
+  socket.on('join_room', ({ userId1, userId2, room }) => {
+    const roomName =
+      room ||
+      [String(userId1 || ''), String(userId2 || '')]
+        .filter(Boolean)
+        .sort()
+        .join('_');
+
+    if (roomName) {
+      socket.join(roomName);
+    }
+  });
+
+  socket.on('disconnect', () => {
+    console.log(`Socket disconnected: ${socket.id}`);
   });
 });
 
 const PORT = process.env.PORT || 5000;
+httpServer.listen(PORT, () => console.log(`Server running on port ${PORT}`));
 
-app.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
-});
-
-module.exports = app;
+module.exports = { app, io, httpServer };
