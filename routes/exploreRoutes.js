@@ -1,10 +1,8 @@
 const express = require('express');
+const { exploreTrips } = require('../controllers/exploreController');
+
 const router = express.Router();
 
-const { explore } = require('../controllers/exploreController');
-
-// GET /api/explore
-// Query params: destination, interests, budget, startDate, endDate, email
-router.get('/', explore);
+router.get('/', exploreTrips);
 
 module.exports = router;

@@ -1,115 +1,140 @@
 const Trip = require('../models/Trip');
-const User = require('../models/User');
 
-/**
- * POST /api/trips
- * Create a new trip for the user identified by createdBy (email).
- */
+const formatTripResponse = (trip) => ({
+  ...trip.toObject(),
+});
+
 const createTrip = async (req, res, next) => {
   try {
-    const {
-      createdBy,
-      destination,
-      startDate,
-      endDate,
-      budget,
-      interests,
-      travelStyle,
-    } = req.body;
+    const { city, country, startDate, endDate, budget, interests, travelStyle, createdBy } = req.body;
 
-    // Validate email
-    if (!createdBy) {
+    if (!city || !country || !startDate || !endDate || budget === undefined || !createdBy) {
       return res.status(400).json({
         success: false,
-        message: 'createdBy (email) is required',
-      });
-    }
-
-    const email = createdBy.toLowerCase().trim();
-
-    // Ensure user exists
-    const userExists = await User.findOne({ email });
-    if (!userExists) {
-      return res.status(404).json({
-        success: false,
-        message: `No user found with email "${email}". Please create a profile first.`,
-      });
-    }
-
-    // Validate destination
-    if (!destination || !destination.city || !destination.country) {
-      return res.status(400).json({
-        success: false,
-        message: 'Destination (city & country) is required',
+        message: 'Please provide all required trip details',
+        data: null,
       });
     }
 
     const trip = await Trip.create({
-      destination,
+      destination: {
+        city,
+        country,
+      },
       startDate,
       endDate,
       budget,
-      interests: interests || [],
-      travelStyle: travelStyle || 'budget',
-      createdBy: email,
+      interests: Array.isArray(interests) ? interests : [],
+      travelStyle,
+      createdBy,
     });
 
-    res.status(201).json({
+    return res.status(201).json({
       success: true,
-      message: 'Trip created successfully.',
-      data: trip,
+      message: 'Trip created successfully',
+      data: formatTripResponse(trip),
     });
   } catch (error) {
     next(error);
   }
 };
 
-/**
- * GET /api/trips/:email
- * Get all trips created by a specific user.
- */
 const getTripsByEmail = async (req, res, next) => {
   try {
-    const email = req.params.email.toLowerCase().trim();
+    const trips = await Trip.find({ createdBy: req.params.email.toLowerCase().trim() }).sort({
+      startDate: 1,
+      createdAt: -1,
+    });
 
-    const trips = await Trip.find({ createdBy: email }).sort({ startDate: 1 });
-
-    res.status(200).json({
+    return res.json({
       success: true,
+      message: 'Trips fetched successfully',
+      data: trips.map(formatTripResponse),
       count: trips.length,
-      data: trips,
     });
   } catch (error) {
     next(error);
   }
 };
 
-/**
- * GET /api/trip/:id
- * Get a single trip by its MongoDB ObjectId.
- */
-const getTripById = async (req, res, next) => {
+const updateTrip = async (req, res, next) => {
   try {
-    const trip = await Trip.findById(req.params.id).select('-__v');
+    const { id } = req.params;
+    const { email, city, country, startDate, endDate, budget, interests, travelStyle } = req.body;
 
+    const trip = await Trip.findById(id);
     if (!trip) {
       return res.status(404).json({
         success: false,
         message: 'Trip not found',
+        data: null,
       });
     }
 
-    // Fetch creator info
-    const creator = await User.findOne({ email: trip.createdBy }).select(
-      'name age location bio travelStyle rating verified'
-    );
+    if (!email || trip.createdBy !== String(email).toLowerCase().trim()) {
+      return res.status(403).json({
+        success: false,
+        message: 'You are not allowed to update this trip',
+        data: null,
+      });
+    }
 
-    res.status(200).json({
+    if (city !== undefined) trip.destination.city = city;
+    if (country !== undefined) trip.destination.country = country;
+    if (startDate !== undefined) trip.startDate = startDate;
+    if (endDate !== undefined) trip.endDate = endDate;
+    if (budget !== undefined) trip.budget = budget;
+    if (interests !== undefined) trip.interests = Array.isArray(interests) ? interests : [];
+    if (travelStyle !== undefined) trip.travelStyle = travelStyle;
+
+    if (new Date(trip.endDate) <= new Date(trip.startDate)) {
+      return res.status(400).json({
+        success: false,
+        message: 'End date must be after start date',
+        data: null,
+      });
+    }
+
+    await trip.save();
+
+    return res.json({
       success: true,
-      data: {
-        ...trip.toObject(),
-        creator: creator || null,
-      },
+      message: 'Trip updated',
+      data: formatTripResponse(trip),
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const deleteTrip = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { email } = req.query;
+
+    const trip = await Trip.findById(id);
+    if (!trip) {
+      return res.status(404).json({
+        success: false,
+        message: 'Trip not found',
+        data: null,
+      });
+    }
+
+    if (!email || trip.createdBy !== String(email).toLowerCase().trim()) {
+      return res.status(403).json({
+        success: false,
+        message: 'You are not allowed to delete this trip',
+        data: null,
+      });
+    }
+
+    await trip.deleteOne();
+
+    return res.json({
+      success: true,
+      message: 'Trip deleted',
+      data: null,
     });
   } catch (error) {
     next(error);
@@ -119,5 +144,6 @@ const getTripById = async (req, res, next) => {
 module.exports = {
   createTrip,
   getTripsByEmail,
-  getTripById,
+  updateTrip,
+  deleteTrip,
 };

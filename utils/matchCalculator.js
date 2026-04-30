@@ -1,157 +1,98 @@
-/**
- * matchCalculator.js
- * ──────────────────────────────────────────────────────────────────
- * Calculates a matchPercentage (0–100) between a reference user/trip
- * and a candidate user/trip based on four weighted criteria:
- *
- *   Criterion              Weight
- *   ─────────────────────  ──────
- *   Destination match       40 %
- *   Budget similarity       20 %
- *   Interests overlap       25 %
- *   Date overlap            15 %
- * ──────────────────────────────────────────────────────────────────
- */
+const normalizeText = (value = '') => String(value).trim().toLowerCase();
 
-/**
- * Destination match (+40%)
- * Awarded if city OR country matches (case-insensitive).
- *
- * @param {Object} refDest   – { city, country } of the reference trip
- * @param {Object} candDest  – { city, country } of the candidate trip
- * @returns {number} 0 or 40
- */
-const scoreDestination = (refDest, candDest) => {
-  if (!refDest || !candDest) return 0;
+const scoreDestination = (refDest = {}, candDest = {}) => {
+  const refCity = normalizeText(refDest.city);
+  const refCountry = normalizeText(refDest.country);
+  const candCity = normalizeText(candDest.city);
+  const candCountry = normalizeText(candDest.country);
 
-  const normalize = (str) => (str || '').trim().toLowerCase();
-
-  const cityMatch = normalize(refDest.city) === normalize(candDest.city) && normalize(refDest.city) !== '';
-  const countryMatch = normalize(refDest.country) === normalize(candDest.country) && normalize(refDest.country) !== '';
-
-  // City match is more precise; country match gives half the weight
-  if (cityMatch) return 40;
-  if (countryMatch) return 20;
+  if (refCity && candCity && refCity === candCity) return 40;
+  if (refCountry && candCountry && refCountry === candCountry) return 20;
   return 0;
 };
 
-/**
- * Budget similarity (+20%)
- * Full score if budgets are within ±30% of each other.
- * Partial score (linear decay) between 30%–60% difference.
- * Zero score beyond 60% difference.
- *
- * @param {number} refBudget
- * @param {number} candBudget
- * @returns {number} 0–20
- */
-const scoreBudget = (refBudget, candBudget) => {
-  if (!refBudget || !candBudget || refBudget === 0) return 0;
+const scoreBudget = (refBudget = 0, candBudget = 0) => {
+  const base = Number(refBudget) || 0;
+  const candidate = Number(candBudget) || 0;
 
-  const diff = Math.abs(refBudget - candBudget);
-  const percentDiff = diff / refBudget;
+  if (base === 0 && candidate === 0) return 20;
+  if (base === 0 || candidate === 0) return 0;
 
-  if (percentDiff <= 0.3) return 20;                              // within 30% → full score
-  if (percentDiff <= 0.6) return Math.round(20 * (1 - (percentDiff - 0.3) / 0.3)); // linear decay 30%–60%
-  return 0;                                                       // beyond 60% → no score
+  const diffRatio = Math.abs(candidate - base) / base;
+
+  if (diffRatio <= 0.3) return 20;
+  if (diffRatio >= 0.6) return 0;
+
+  const progress = (0.6 - diffRatio) / 0.3;
+  return Number((progress * 20).toFixed(2));
 };
 
-/**
- * Interests overlap (+25%)
- * Uses Jaccard similarity: |A ∩ B| / |A ∪ B|
- * Scaled to a maximum of 25 points.
- *
- * @param {string[]} refInterests
- * @param {string[]} candInterests
- * @returns {number} 0–25
- */
-const scoreInterests = (refInterests, candInterests) => {
-  if (!Array.isArray(refInterests) || !Array.isArray(candInterests)) return 0;
-  if (refInterests.length === 0 || candInterests.length === 0) return 0;
+const scoreInterests = (refInterests = [], candInterests = []) => {
+  const refSet = new Set(refInterests.map(normalizeText).filter(Boolean));
+  const candSet = new Set(candInterests.map(normalizeText).filter(Boolean));
 
-  const normalize = (arr) => arr.map((i) => i.trim().toLowerCase());
-  const refSet = new Set(normalize(refInterests));
-  const candSet = new Set(normalize(candInterests));
+  if (!refSet.size && !candSet.size) return 0;
 
-  let intersectionCount = 0;
-  refSet.forEach((item) => {
-    if (candSet.has(item)) intersectionCount++;
-  });
+  const intersectionCount = [...refSet].filter((interest) => candSet.has(interest)).length;
+  const unionCount = new Set([...refSet, ...candSet]).size;
 
-  const unionCount = refSet.size + candSet.size - intersectionCount;
-  const jaccard = intersectionCount / unionCount;
+  if (!unionCount) return 0;
 
-  return Math.round(jaccard * 25);
+  return Number(((intersectionCount / unionCount) * 25).toFixed(2));
 };
 
-/**
- * Date overlap (+15%)
- * Full score if trip date ranges overlap completely.
- * Partial score proportional to overlap / reference duration.
- * Zero if no overlap.
- *
- * @param {Date|string} refStart   – reference trip start date
- * @param {Date|string} refEnd     – reference trip end date
- * @param {Date|string} candStart  – candidate trip start date
- * @param {Date|string} candEnd    – candidate trip end date
- * @returns {number} 0–15
- */
 const scoreDates = (refStart, refEnd, candStart, candEnd) => {
-  if (!refStart || !refEnd || !candStart || !candEnd) return 0;
+  const refStartDate = new Date(refStart);
+  const refEndDate = new Date(refEnd);
+  const candStartDate = new Date(candStart);
+  const candEndDate = new Date(candEnd);
 
-  const rStart = new Date(refStart).getTime();
-  const rEnd   = new Date(refEnd).getTime();
-  const cStart = new Date(candStart).getTime();
-  const cEnd   = new Date(candEnd).getTime();
+  if (
+    Number.isNaN(refStartDate.getTime()) ||
+    Number.isNaN(refEndDate.getTime()) ||
+    Number.isNaN(candStartDate.getTime()) ||
+    Number.isNaN(candEndDate.getTime())
+  ) {
+    return 0;
+  }
 
-  if (isNaN(rStart) || isNaN(rEnd) || isNaN(cStart) || isNaN(cEnd)) return 0;
+  const overlapStart = Math.max(refStartDate.getTime(), candStartDate.getTime());
+  const overlapEnd = Math.min(refEndDate.getTime(), candEndDate.getTime());
 
-  const overlapStart = Math.max(rStart, cStart);
-  const overlapEnd   = Math.min(rEnd, cEnd);
-
-  if (overlapEnd <= overlapStart) return 0; // no overlap
+  if (overlapEnd <= overlapStart) return 0;
 
   const overlapDuration = overlapEnd - overlapStart;
-  const refDuration     = rEnd - rStart;
+  const refDuration = refEndDate.getTime() - refStartDate.getTime();
+  const candDuration = candEndDate.getTime() - candStartDate.getTime();
+  const shorterDuration = Math.min(refDuration, candDuration);
 
-  // Calculate overlap ratio (capped at 1.0)
-  const overlapRatio = Math.min(overlapDuration / refDuration, 1);
+  if (shorterDuration <= 0) return 0;
 
-  return Math.round(overlapRatio * 15);
+  return Number(((overlapDuration / shorterDuration) * 15).toFixed(2));
 };
 
-/**
- * Main entry point – calculateMatch
- * ──────────────────────────────────────────────────────────────────
- * Given a reference trip + its owner, and a candidate trip + its owner,
- * returns a matchPercentage (0–100).
- *
- * @param {Object} params.refTrip     – reference Trip document
- * @param {Object} params.refUser     – reference User document
- * @param {Object} params.candTrip    – candidate Trip document
- * @param {Object} params.candUser    – candidate User document
- * @returns {number} matchPercentage
- */
 const calculateMatch = ({ refTrip, refUser, candTrip, candUser }) => {
-  let score = 0;
+  const destinationScore = scoreDestination(refTrip?.destination, candTrip?.destination);
+  const budgetScore = scoreBudget(refTrip?.budget, candTrip?.budget);
+  const interestScore = scoreInterests(
+    [...(refTrip?.interests || []), ...(refUser?.interests || [])],
+    [...(candTrip?.interests || []), ...(candUser?.interests || [])]
+  );
+  const dateScore = scoreDates(
+    refTrip?.startDate,
+    refTrip?.endDate,
+    candTrip?.startDate,
+    candTrip?.endDate
+  );
 
-  // 1. Destination match (40%)
-  score += scoreDestination(refTrip?.destination, candTrip?.destination);
-
-  // 2. Budget similarity (20%) — compare user budgets (broader preference)
-  const refBudget  = refTrip?.budget  || refUser?.budget  || 0;
-  const candBudget = candTrip?.budget || candUser?.budget  || 0;
-  score += scoreBudget(refBudget, candBudget);
-
-  // 3. Interests overlap (25%) — merge trip + user interests for richness
-  const refInterests  = [...new Set([...(refTrip?.interests || []),  ...(refUser?.interests   || [])])];
-  const candInterests = [...new Set([...(candTrip?.interests || []), ...(candUser?.interests  || [])])];
-  score += scoreInterests(refInterests, candInterests);
-
-  // 4. Date overlap (15%)
-  score += scoreDates(refTrip?.startDate, refTrip?.endDate, candTrip?.startDate, candTrip?.endDate);
-
-  return Math.min(score, 100); // hard cap at 100
+  const total = destinationScore + budgetScore + interestScore + dateScore;
+  return Math.min(100, Number(total.toFixed(2)));
 };
 
-module.exports = { calculateMatch, scoreDestination, scoreBudget, scoreInterests, scoreDates };
+module.exports = {
+  calculateMatch,
+  scoreDestination,
+  scoreBudget,
+  scoreInterests,
+  scoreDates,
+};

@@ -1,23 +1,18 @@
 const express = require('express');
-const router = express.Router();
-
 const {
-  sendRequest,
-  acceptRequest,
-  rejectRequest,
-  getConnections,
+  sendConnectionRequest,
+  acceptConnection,
+  rejectConnection,
+  getConnectionsByEmail,
+  getPendingRequests,
 } = require('../controllers/connectionController');
 
-// POST /api/connections/send → send request
-router.post('/send', sendRequest);
+const router = express.Router();
 
-// PUT /api/connections/accept/:requestId → accept request
-router.put('/accept/:requestId', acceptRequest);
-
-// PUT /api/connections/reject/:requestId → reject request
-router.put('/reject/:requestId', rejectRequest);
-
-// GET /api/connections/user/:email → get user connections (matches)
-router.get('/user/:email', getConnections);
+router.post('/send', sendConnectionRequest);
+router.put('/accept/:id', acceptConnection);
+router.put('/reject/:id', rejectConnection);
+router.get('/pending/:email', getPendingRequests);
+router.get('/:email', getConnectionsByEmail);
 
 module.exports = router;
