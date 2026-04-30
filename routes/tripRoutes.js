@@ -1,15 +1,16 @@
 const express = require('express');
-const router = express.Router();
-
 const {
   createTrip,
   getTripsByEmail,
+  updateTrip,
+  deleteTrip,
 } = require('../controllers/tripController');
 
-// POST /api/trips → create new trip
-router.post('/', createTrip);
+const router = express.Router();
 
-// GET /api/trips/user/:email → get trips by user (SAFE & CLEAR)
-router.get('/user/:email', getTripsByEmail);
+router.post('/', createTrip);
+router.get('/:email', getTripsByEmail);
+router.put('/:id', updateTrip);
+router.delete('/:id', deleteTrip);
 
 module.exports = router;

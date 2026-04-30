@@ -1,151 +1,195 @@
 const Trip = require('../models/Trip');
 const User = require('../models/User');
+const Connection = require('../models/Connection');
 const { calculateMatch } = require('../utils/matchCalculator');
 
-const explore = async (req, res, next) => {
+const normalizeText = (value = '') => String(value).trim().toLowerCase();
+
+const datesOverlap = (startA, endA, startB, endB) => {
+  const aStart = new Date(startA);
+  const aEnd = new Date(endA);
+  const bStart = new Date(startB);
+  const bEnd = new Date(endB);
+
+  if (
+    Number.isNaN(aStart.getTime()) ||
+    Number.isNaN(aEnd.getTime()) ||
+    Number.isNaN(bStart.getTime()) ||
+    Number.isNaN(bEnd.getTime())
+  ) {
+    return false;
+  }
+
+  return aStart <= bEnd && bStart <= aEnd;
+};
+
+const getReferenceTrip = async (query) => {
+  if (query.tripId) {
+    return Trip.findById(query.tripId);
+  }
+
+  if (query.email) {
+    return Trip.findOne({ createdBy: normalizeText(query.email) }).sort({ startDate: 1, createdAt: -1 });
+  }
+
+  return null;
+};
+
+const exploreTrips = async (req, res, next) => {
   try {
-    const { destination, interests, budget, startDate, endDate, email } = req.query;
+    const {
+      email,
+      destination,
+      startDate,
+      endDate,
+      minBudget,
+      maxBudget,
+      travelStyle,
+      interests,
+      sortBy = 'best-match',
+    } = req.query;
 
-    // ─── Build DB filter ──────────────────────────────────────────────────────
-    const dbFilter = {};
+    const currentEmail = normalizeText(email);
+    const referenceTrip = await getReferenceTrip(req.query);
+    const referenceUser = currentEmail ? await User.findOne({ email: currentEmail }).select('-password') : null;
 
-    if (destination) {
-      const regex = new RegExp(destination.trim(), 'i');
-      dbFilter.$or = [
-        { 'destination.city': regex },
-        { 'destination.country': regex },
-      ];
+    const query = {};
+    if (currentEmail) {
+      query.createdBy = { $ne: currentEmail };
     }
 
-    // FIXED DATE FILTER LOGIC
-    if (startDate || endDate) {
-      dbFilter.startDate = {};
-      dbFilter.endDate = {};
+    const trips = await Trip.find(query).sort({ createdAt: -1 });
+    const userEmails = [...new Set(trips.map((trip) => normalizeText(trip.createdBy)).filter(Boolean))];
+    const users = await User.find({ email: { $in: userEmails } }).select('-password');
+    const usersByEmail = new Map(users.map((user) => [normalizeText(user.email), user]));
+    const userIds = users.map((user) => user._id);
+    const acceptedConnections = referenceUser
+      ? await Connection.find({
+          status: 'accepted',
+          $or: [
+            { sender: referenceUser._id, receiver: { $in: userIds } },
+            { receiver: referenceUser._id, sender: { $in: userIds } },
+          ],
+        })
+      : [];
+    const connectedUserIds = new Set(
+      acceptedConnections.map((connection) =>
+        String(connection.sender) === String(referenceUser?._id)
+          ? String(connection.receiver)
+          : String(connection.sender)
+      )
+    );
 
-      if (startDate) dbFilter.endDate.$gte = new Date(startDate);
-      if (endDate) dbFilter.startDate.$lte = new Date(endDate);
-    }
+    const selectedStyles = String(travelStyle || '')
+      .split(',')
+      .map((style) => normalizeText(style))
+      .filter(Boolean);
 
-    if (budget) {
-      const budgetNum = parseFloat(budget);
-      if (!isNaN(budgetNum)) {
-        dbFilter.budget = {
-          $gte: budgetNum * 0.4,
-          $lte: budgetNum * 1.6,
-        };
-      }
-    }
+    const selectedInterests = String(interests || '')
+      .split(',')
+      .map((interest) => normalizeText(interest))
+      .filter(Boolean);
 
-    // ─── Fetch trips ───────────────────────────────────────────────────────────
-    let candidateTrips = await Trip.find(dbFilter).lean();
-
-    // ─── Resolve requesting user ──────────────────────────────────────────────
-    let refUser = null;
-    let refTrip = null;
-
-    if (email) {
-      const normalizedEmail = email.toLowerCase().trim();
-
-      refUser = await User.findOne({ email: normalizedEmail }).lean();
-
-      refTrip = await Trip.findOne({
-        createdBy: normalizedEmail,
-        startDate: { $gte: new Date() },
-      })
-        .sort({ startDate: 1 })
-        .lean();
-
-      // Remove own trips
-      candidateTrips = candidateTrips.filter(
-        (t) => t.createdBy !== normalizedEmail
-      );
-    }
-
-    // ─── Build fallback reference ─────────────────────────────────────────────
-    if (!refTrip && (destination || startDate || budget || interests)) {
-      const interestArr = interests
-        ? interests.split(',').map((i) => i.trim())
-        : [];
-
-      refTrip = {
-        destination: destination
-          ? { city: destination, country: destination }
-          : null,
-        startDate: startDate ? new Date(startDate) : null,
-        endDate: endDate ? new Date(endDate) : null,
-        budget: budget ? parseFloat(budget) : 0,
-        interests: interestArr,
-      };
-
-      refUser = {
-        interests: interestArr,
-        budget: budget ? parseFloat(budget) : 0,
-      };
-    }
-
-    // ─── Attach user + calculate match ─────────────────────────────────────────
-    const userCache = {};
-
-    const resultsWithScore = await Promise.all(
-      candidateTrips.map(async (trip) => {
-        // Get creator info
-        if (!userCache[trip.createdBy]) {
-          userCache[trip.createdBy] = await User.findOne({
-            email: trip.createdBy,
-          })
-            .select(
-              'name age location bio travelStyle budget interests rating verified'
-            )
-            .lean();
-        }
-
-        const candUser = userCache[trip.createdBy] || {};
-
-        // Match score
-        const matchPercentage =
-          refTrip && refUser
+    let results = trips
+      .map((trip) => {
+        const owner = usersByEmail.get(normalizeText(trip.createdBy));
+        const tripObject = trip.toObject();
+        const tripPreviewAllowed = referenceUser
+          ? connectedUserIds.has(String(owner?._id || ''))
+          : true;
+        const matchScore =
+          referenceTrip && referenceUser && owner
             ? calculateMatch({
-                refTrip,
-                refUser,
+                refTrip: referenceTrip,
+                refUser: referenceUser,
                 candTrip: trip,
-                candUser,
+                candUser: owner,
               })
             : 0;
 
         return {
-          tripId: trip._id,
-          destination: trip.destination,
-          startDate: trip.startDate,
-          endDate: trip.endDate,
-          budget: trip.budget,
-          interests: trip.interests,
-          matchPercentage,
-
-          user: {
-            id: candUser._id,
-            name: candUser.name,
-            age: candUser.age,
-            location: candUser.location,
-            bio: candUser.bio,
-            travelStyle: candUser.travelStyle,
-            rating: candUser.rating,
-            verified: candUser.verified,
-          },
+          ...tripObject,
+          user: owner || null,
+          matchScore,
+          tripPreviewAllowed,
+          _tripData: tripObject,
+          destination: tripPreviewAllowed ? tripObject.destination : null,
+          startDate: tripPreviewAllowed ? tripObject.startDate : null,
+          endDate: tripPreviewAllowed ? tripObject.endDate : null,
+          budget: tripPreviewAllowed ? tripObject.budget : null,
+          interests: tripPreviewAllowed ? tripObject.interests : [],
         };
       })
-    );
+      .filter((item) => item.user);
 
-    // Sort results
-    resultsWithScore.sort((a, b) => b.matchPercentage - a.matchPercentage);
+    if (destination) {
+      const dest = normalizeText(destination);
+      results = results.filter((item) => {
+        const city = normalizeText(item._tripData?.destination?.city);
+        const country = normalizeText(item._tripData?.destination?.country);
+        return city.includes(dest) || country.includes(dest);
+      });
+    }
 
-    res.status(200).json({
+    if (startDate && endDate) {
+      results = results.filter((item) =>
+        datesOverlap(startDate, endDate, item._tripData?.startDate, item._tripData?.endDate)
+      );
+    } else if (startDate) {
+      const start = new Date(startDate);
+      results = results.filter((item) => new Date(item._tripData?.endDate) >= start);
+    } else if (endDate) {
+      const end = new Date(endDate);
+      results = results.filter((item) => new Date(item._tripData?.startDate) <= end);
+    }
+
+    if (minBudget !== undefined && minBudget !== '') {
+      results = results.filter((item) => Number(item._tripData?.budget) >= Number(minBudget));
+    }
+
+    if (maxBudget !== undefined && maxBudget !== '') {
+      results = results.filter((item) => Number(item._tripData?.budget) <= Number(maxBudget));
+    }
+
+    if (selectedStyles.length) {
+      results = results.filter((item) =>
+        selectedStyles.includes(normalizeText(item._tripData?.travelStyle))
+      );
+    }
+
+    if (selectedInterests.length) {
+      results = results.filter((item) => {
+        const tripInterests = (item._tripData?.interests || []).map(normalizeText);
+        const userInterests = (item.user?.interests || []).map(normalizeText);
+        const combined = new Set([...tripInterests, ...userInterests]);
+        return selectedInterests.some((interest) => combined.has(interest));
+      });
+    }
+
+    results.sort((a, b) => {
+      if (sortBy === 'nearest-date') {
+        return new Date(a._tripData?.startDate) - new Date(b._tripData?.startDate);
+      }
+      if (sortBy === 'lowest-budget') {
+        return Number(a._tripData?.budget) - Number(b._tripData?.budget);
+      }
+      if (sortBy === 'highest-budget') {
+        return Number(b._tripData?.budget) - Number(a._tripData?.budget);
+      }
+      return Number(b.matchScore) - Number(a.matchScore);
+    });
+
+    return res.json({
       success: true,
-      count: resultsWithScore.length,
-      data: resultsWithScore,
+      message: 'Explore results fetched successfully',
+      data: results.map(({ _tripData, ...item }) => item),
+      count: results.length,
     });
   } catch (error) {
     next(error);
   }
 };
 
-module.exports = { explore };
+module.exports = {
+  exploreTrips,
+};

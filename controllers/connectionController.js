@@ -1,50 +1,49 @@
 const Connection = require('../models/Connection');
 const User = require('../models/User');
-const Trip = require('../models/Trip');
-const { calculateMatch } = require('../utils/matchCalculator');
 
-/**
- * POST /api/connections/send
- */
-const sendRequest = async (req, res, next) => {
+const getUserByEmail = async (email) => {
+  if (!email) return null;
+  return User.findOne({ email: String(email).toLowerCase().trim() });
+};
+
+const sendConnectionRequest = async (req, res, next) => {
   try {
     const { senderEmail, receiverId } = req.body;
 
     if (!senderEmail || !receiverId) {
       return res.status(400).json({
         success: false,
-        message: 'senderEmail and receiverId are required',
+        message: 'Sender email and receiver ID are required',
+        data: null,
       });
     }
 
-    const sender = await User.findOne({
-      email: senderEmail.toLowerCase().trim(),
-    });
-
+    const sender = await getUserByEmail(senderEmail);
     if (!sender) {
       return res.status(404).json({
         success: false,
-        message: 'Sender user not found',
+        message: 'Sender not found',
+        data: null,
       });
     }
 
     const receiver = await User.findById(receiverId);
-
     if (!receiver) {
       return res.status(404).json({
         success: false,
-        message: 'Receiver user not found',
+        message: 'Receiver not found',
+        data: null,
       });
     }
 
-    if (sender._id.equals(receiver._id)) {
+    if (String(sender._id) === String(receiver._id)) {
       return res.status(400).json({
         success: false,
-        message: 'Cannot send request to yourself',
+        message: 'You cannot connect with yourself',
+        data: null,
       });
     }
 
-    // Check existing connection (both directions)
     const existing = await Connection.findOne({
       $or: [
         { sender: sender._id, receiver: receiver._id },
@@ -53,9 +52,9 @@ const sendRequest = async (req, res, next) => {
     });
 
     if (existing) {
-      return res.status(409).json({
+      return res.status(400).json({
         success: false,
-        message: `Connection already exists (${existing.status})`,
+        message: 'Connection already exists between these users',
         data: existing,
       });
     }
@@ -63,43 +62,41 @@ const sendRequest = async (req, res, next) => {
     const connection = await Connection.create({
       sender: sender._id,
       receiver: receiver._id,
+      status: 'pending',
     });
 
-    res.status(201).json({
+    const populated = await Connection.findById(connection._id)
+      .populate('sender', 'name email age location bio travelStyle rating verified avatar')
+      .populate('receiver', 'name email age location bio travelStyle rating verified avatar');
+
+    return res.status(201).json({
       success: true,
       message: 'Connection request sent',
-      data: connection,
+      data: populated,
     });
   } catch (error) {
     next(error);
   }
 };
 
-/**
- * PUT /api/connections/accept/:requestId
- */
-const acceptRequest = async (req, res, next) => {
+const acceptConnection = async (req, res, next) => {
   try {
-    const connection = await Connection.findById(req.params.requestId);
+    const connection = await Connection.findById(req.params.id)
+      .populate('sender', 'name email age location bio travelStyle rating verified avatar')
+      .populate('receiver', 'name email age location bio travelStyle rating verified avatar');
 
     if (!connection) {
       return res.status(404).json({
         success: false,
         message: 'Connection request not found',
-      });
-    }
-
-    if (connection.status !== 'pending') {
-      return res.status(400).json({
-        success: false,
-        message: `Cannot accept request with status "${connection.status}"`,
+        data: null,
       });
     }
 
     connection.status = 'accepted';
     await connection.save();
 
-    res.status(200).json({
+    return res.json({
       success: true,
       message: 'Connection accepted',
       data: connection,
@@ -109,31 +106,24 @@ const acceptRequest = async (req, res, next) => {
   }
 };
 
-/**
- * PUT /api/connections/reject/:requestId
- */
-const rejectRequest = async (req, res, next) => {
+const rejectConnection = async (req, res, next) => {
   try {
-    const connection = await Connection.findById(req.params.requestId);
+    const connection = await Connection.findById(req.params.id)
+      .populate('sender', 'name email age location bio travelStyle rating verified avatar')
+      .populate('receiver', 'name email age location bio travelStyle rating verified avatar');
 
     if (!connection) {
       return res.status(404).json({
         success: false,
         message: 'Connection request not found',
-      });
-    }
-
-    if (connection.status !== 'pending') {
-      return res.status(400).json({
-        success: false,
-        message: `Cannot reject request with status "${connection.status}"`,
+        data: null,
       });
     }
 
     connection.status = 'rejected';
     await connection.save();
 
-    res.status(200).json({
+    return res.json({
       success: true,
       message: 'Connection rejected',
       data: connection,
@@ -143,108 +133,71 @@ const rejectRequest = async (req, res, next) => {
   }
 };
 
-/**
- * GET /api/connections/:email
- */
-const getConnections = async (req, res, next) => {
+const getConnectionsByEmail = async (req, res, next) => {
   try {
-    const email = req.params.email.toLowerCase().trim();
-
-    const currentUser = await User.findOne({ email });
-
-    if (!currentUser) {
+    const user = await getUserByEmail(req.params.email);
+    if (!user) {
       return res.status(404).json({
         success: false,
         message: 'User not found',
+        data: null,
       });
     }
 
     const connections = await Connection.find({
-      $or: [
-        { sender: currentUser._id },
-        { receiver: currentUser._id },
-      ],
       status: 'accepted',
+      $or: [{ sender: user._id }, { receiver: user._id }],
     })
-      .populate(
-        'sender',
-        'name age location bio travelStyle budget interests rating verified email'
-      )
-      .populate(
-        'receiver',
-        'name age location bio travelStyle budget interests rating verified email'
-      )
-      .lean();
+      .populate('sender', 'name email age location bio interests travelStyle rating verified avatar')
+      .populate('receiver', 'name email age location bio interests travelStyle rating verified avatar')
+      .sort({ updatedAt: -1 });
 
-    // Get user's upcoming trip
-    const myTrip = await Trip.findOne({
-      createdBy: email,
-      startDate: { $gte: new Date() },
-    })
-      .sort({ startDate: 1 })
-      .lean();
+    const formatted = connections.map((connection) => {
+      const otherUser =
+        String(connection.sender._id) === String(user._id)
+          ? connection.receiver
+          : connection.sender;
 
-    const matches = await Promise.all(
-      connections.map(async (conn) => {
-        const otherUser =
-          conn.sender._id.toString() === currentUser._id.toString()
-            ? conn.receiver
-            : conn.sender;
+      return {
+        ...connection.toObject(),
+        user: otherUser,
+      };
+    });
 
-        const otherTrip = await Trip.findOne({
-          createdBy: otherUser.email,
-          startDate: { $gte: new Date() },
-        })
-          .sort({ startDate: 1 })
-          .lean();
-
-        let matchPercentage = 0;
-
-        if (myTrip && otherTrip) {
-          matchPercentage = calculateMatch({
-            refTrip: myTrip,
-            refUser: currentUser.toObject(),
-            candTrip: otherTrip,
-            candUser: otherUser,
-          });
-        }
-
-        return {
-          connectionId: conn._id,
-          connectedSince: conn.updatedAt,
-          matchPercentage,
-
-          user: {
-            id: otherUser._id,
-            name: otherUser.name,
-            email: otherUser.email,
-            age: otherUser.age,
-            location: otherUser.location,
-            bio: otherUser.bio,
-            travelStyle: otherUser.travelStyle,
-            rating: otherUser.rating,
-            verified: otherUser.verified,
-          },
-
-          upcomingTrip: otherTrip
-            ? {
-                destination: otherTrip.destination,
-                startDate: otherTrip.startDate,
-                endDate: otherTrip.endDate,
-                budget: otherTrip.budget,
-                interests: otherTrip.interests,
-              }
-            : null,
-        };
-      })
-    );
-
-    matches.sort((a, b) => b.matchPercentage - a.matchPercentage);
-
-    res.status(200).json({
+    return res.json({
       success: true,
-      count: matches.length,
-      data: matches,
+      message: 'Connections fetched successfully',
+      data: formatted,
+      count: formatted.length,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const getPendingRequests = async (req, res, next) => {
+  try {
+    const user = await getUserByEmail(req.params.email);
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'User not found',
+        data: null,
+      });
+    }
+
+    const pendingRequests = await Connection.find({
+      receiver: user._id,
+      status: 'pending',
+    })
+      .populate('sender', 'name age location bio travelStyle rating verified email avatar')
+      .sort({ createdAt: -1 });
+
+    return res.json({
+      success: true,
+      message: 'Pending requests fetched successfully',
+      data: pendingRequests,
+      count: pendingRequests.length,
     });
   } catch (error) {
     next(error);
@@ -252,8 +205,9 @@ const getConnections = async (req, res, next) => {
 };
 
 module.exports = {
-  sendRequest,
-  acceptRequest,
-  rejectRequest,
-  getConnections,
+  sendConnectionRequest,
+  acceptConnection,
+  rejectConnection,
+  getConnectionsByEmail,
+  getPendingRequests,
 };
